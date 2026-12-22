@@ -1,0 +1,24 @@
+{
+  "id": "daily-luck",
+  "name": "今日人品与运气榜",
+  "version": "1.2.0",
+  "description": "0-Token 秒回今日人品（0~100 均匀随机 + 宜/忌 + 运气王换人播报 + 今日人品榜，支持负分负债显示），每日北京时间 0 点重置。",
+  "module": "ops",
+  "capsuleId": "daily-luck",
+  "capsuleLabel": "今日人品与运气榜",
+  "tags": [
+    "娱乐",
+    "签到",
+    "人品",
+    "排行榜"
+  ],
+  "author": "evencyan",
+  "license": "MIT",
+  "homepage": "https://github.com/evencyan/hakimi-ext-daily-luck",
+  "api": 1,
+  "minPluginVersion": "3.1.5",
+  "requires": [],
+  "capabilities": [
+    "filesystem"
+  ]
+}
