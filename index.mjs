@@ -605,7 +605,7 @@ export default {
   author: 'evencyan',
   license: 'MIT',
   homepage: 'https://github.com/evencyan/hakimi-ext-daily-luck',
-  module: 'ops',
+  module: 'daily',
   tags: ['娱乐', '签到', '人品', '排行榜'],
   menuGroup: '娱乐互动',
   menuAliases: ['今日人品', '人品', '运气', '运气榜', '人品榜', 'jrrp'],
