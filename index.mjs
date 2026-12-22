@@ -451,7 +451,9 @@ function handleLuckDraw({ sessionKey, kind, userId, config }) {
   } else if (kingNotice) {
     lines.push('', kingNotice);
   }
-  return lines.join('\n');
+  const kingSuffix = kingNotice ? '，登顶本群运气王' : '';
+  const summary = `今日人品：${rec.score}（${displayTier.label}），宜${rec.yi.join('、')}，忌${rec.ji.join('、')}${kingSuffix}`;
+  return { reply: lines.join('\n'), historySummary: summary };
 }
 
 function handleRankBoard({ sessionKey, kind, userId, config }) {
@@ -461,15 +463,21 @@ function handleRankBoard({ sessionKey, kind, userId, config }) {
   if (kind !== 'group') {
     const platform = detectPlatform(sessionKey);
     const rec = store.users[`${platform}:${String(userId ?? '').trim()}`];
-    return rec
-      ? `排行榜只在群聊里统计哦，你今天的人品是 [${rec.score}]（${rec.tier}）`
-      : '排行榜只在群聊里统计哦，发「人品」可以先测测你今天的运势';
+    return {
+      reply: rec
+        ? `排行榜只在群聊里统计哦，你今天的人品是 [${rec.score}]（${rec.tier}）`
+        : '排行榜只在群聊里统计哦，发「人品」可以先测测你今天的运势',
+      historySummary: '',
+    };
   }
 
   const grp = store.groups[sessionKey];
   const list = Object.values(grp?.entries || {});
   if (list.length === 0) {
-    return '今天本群还没人测过人品呢，发个「人品」抢头香吧';
+    return {
+      reply: '今天本群还没人测过人品呢，发个「人品」抢头香吧',
+      historySummary: '',
+    };
   }
 
   // 刷新最新昵称
@@ -517,7 +525,14 @@ function handleRankBoard({ sessionKey, kind, userId, config }) {
     lines.push('');
     lines.push(pickRankTailComment(king.score, list.length));
   }
-  return lines.join('\n');
+  const kingPart = `运气王 ${king.name || king.id}(${king.score})`;
+  const unluckyPart = list.length >= 2
+    ? `，倒霉蛋 ${list[lastIdx].name || list[lastIdx].id}(${list[lastIdx].score})`
+    : '';
+  return {
+    reply: lines.join('\n'),
+    historySummary: `本群今日人品榜（${list.length}人）：${kingPart}${unluckyPart}`,
+  };
 }
 
 function resolveMemberIdForReset(rawToken, sessionKey, store) {
@@ -585,13 +600,20 @@ export default {
   id: 'daily-luck',
   name: '今日人品与运气榜',
   capsuleLabel: '今日人品与运气榜',
-  version: '1.2.0',
+  version: '1.3.0',
   description: '0-Token 秒回今日人品（0~100 均匀随机 + 宜/忌 + 运气王换人播报 + 今日人品榜，支持负分负债显示），每日北京时间 0 点重置。',
   author: 'evencyan',
   license: 'MIT',
   homepage: 'https://github.com/evencyan/hakimi-ext-daily-luck',
   module: 'ops',
   tags: ['娱乐', '签到', '人品', '排行榜'],
+  menuGroup: '娱乐互动',
+  menuAliases: ['今日人品', '人品', '运气', '运气榜', '人品榜', 'jrrp'],
+  menuCommands: [
+    { cmd: '人品', usage: '人品 / jrrp', desc: '抽取今日 0~100 幸运指数与宜忌（北京时间 0 点重置）', scope: 'all' },
+    { cmd: '运气榜', usage: '运气榜 / 人品榜', desc: '查看本群今日人品排行与运气王', scope: 'group' },
+    { cmd: '/luck reset', usage: '/luck reset [@某人 | all]', desc: '重置本群 / 指定成员 / 全部今日人品记录', scope: 'all', ownerOnly: true },
+  ],
   settings: [
     {
       key: 'luckTriggers',
@@ -646,10 +668,30 @@ export default {
   ],
 
   commands: {
-    '/人品': async (ctx) => (isUserBannedByGroupBan(ctx.sessionKey, ctx.userId, ctx.isOwner) ? { handled: true, reply: '' } : { handled: true, reply: handleLuckDraw(ctx) }),
-    '/jrrp': async (ctx) => (isUserBannedByGroupBan(ctx.sessionKey, ctx.userId, ctx.isOwner) ? { handled: true, reply: '' } : { handled: true, reply: handleLuckDraw(ctx) }),
-    '/运气榜': async (ctx) => (isUserBannedByGroupBan(ctx.sessionKey, ctx.userId, ctx.isOwner) ? { handled: true, reply: '' } : { handled: true, reply: handleRankBoard(ctx) }),
-    '/人品榜': async (ctx) => (isUserBannedByGroupBan(ctx.sessionKey, ctx.userId, ctx.isOwner) ? { handled: true, reply: '' } : { handled: true, reply: handleRankBoard(ctx) }),
+    '/人品': async (ctx) => {
+      if (isUserBannedByGroupBan(ctx.sessionKey, ctx.userId, ctx.isOwner)) return { handled: true, reply: '' };
+      const res = handleLuckDraw(ctx);
+      return { handled: true, reply: res.reply, recordToHistory: true, historySummary: res.historySummary };
+    },
+    '/jrrp': async (ctx) => {
+      if (isUserBannedByGroupBan(ctx.sessionKey, ctx.userId, ctx.isOwner)) return { handled: true, reply: '' };
+      const res = handleLuckDraw(ctx);
+      return { handled: true, reply: res.reply, recordToHistory: true, historySummary: res.historySummary };
+    },
+    '/运气榜': async (ctx) => {
+      if (isUserBannedByGroupBan(ctx.sessionKey, ctx.userId, ctx.isOwner)) return { handled: true, reply: '' };
+      const res = handleRankBoard(ctx);
+      return res.historySummary
+        ? { handled: true, reply: res.reply, recordToHistory: true, historySummary: res.historySummary }
+        : { handled: true, reply: res.reply };
+    },
+    '/人品榜': async (ctx) => {
+      if (isUserBannedByGroupBan(ctx.sessionKey, ctx.userId, ctx.isOwner)) return { handled: true, reply: '' };
+      const res = handleRankBoard(ctx);
+      return res.historySummary
+        ? { handled: true, reply: res.reply, recordToHistory: true, historySummary: res.historySummary }
+        : { handled: true, reply: res.reply };
+    },
     '/luck': async ({ sessionKey, kind, isOwner, argsText }) => {
       if (!isOwner) return { handled: true, reply: '' };
       const tokens = String(argsText || '').trim().split(/\s+/).filter(Boolean);
@@ -723,18 +765,21 @@ export default {
 
       const luckTriggers = parseListSetting(config?.luckTriggers, DEFAULT_LUCK_TRIGGERS).map((s) => s.toLowerCase());
       if (luckTriggers.includes(norm)) {
+        const res = handleLuckDraw({ sessionKey, kind, userId, config });
         return {
           block: true,
-          reply: handleLuckDraw({ sessionKey, kind, userId, config }),
+          reply: res.reply,
+          recordToHistory: true,
+          historySummary: res.historySummary,
         };
       }
 
       const rankTriggers = parseListSetting(config?.rankTriggers, DEFAULT_RANK_TRIGGERS).map((s) => s.toLowerCase());
       if (rankTriggers.includes(norm)) {
-        return {
-          block: true,
-          reply: handleRankBoard({ sessionKey, kind, userId, config }),
-        };
+        const res = handleRankBoard({ sessionKey, kind, userId, config });
+        return res.historySummary
+          ? { block: true, reply: res.reply, recordToHistory: true, historySummary: res.historySummary }
+          : { block: true, reply: res.reply };
       }
 
       return { block: false };
