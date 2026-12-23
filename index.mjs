@@ -240,8 +240,15 @@ function isUserBannedByGroupBan(sessionKey, userId, isOwner) {
   return active(banStore.groups?.[sessionKey]?.[uid]) || active(banStore.global?.[uid]);
 }
 
-function collectKnownMembers(sessionKey) {
+function normalizeNamePriority(config) {
+  const v = String(config?.namePriority || 'group_card').trim();
+  if (v === 'remark' || v === 'group_card_then_remark' || v === 'group_card') return v;
+  return 'group_card';
+}
+
+function collectKnownMembers(sessionKey, config = null, currentSender = null) {
   const platform = detectPlatform(sessionKey);
+  const mode = normalizeNamePriority(config);
   const byId = new Map();
   const add = (uid, name, priority = 0, inCurrentSession = false) => {
     const id = String(uid ?? '').trim();
@@ -262,13 +269,22 @@ function collectKnownMembers(sessionKey) {
     }
   };
 
+  const pCurrent = mode === 'group_card_then_remark' ? 5 : 4;
+  const pSession = mode === 'group_card_then_remark' ? 4 : 3;
+  const pNick = mode === 'group_card_then_remark' ? 3 : 2;
+  const pRemark = mode === 'remark' ? 5 : (mode === 'group_card_then_remark' ? 2 : 0);
+
+  if (currentSender?.userId != null && currentSender?.name) {
+    add(currentSender.userId, currentSender.name, pCurrent, true);
+  }
+
   const sv2 = readJsonSafe(path.join(DATA_STATE_DIR, 'social-v2.json'));
   const conv = sv2?.conversations?.[sessionKey];
   if (conv) {
     for (const pool of [conv.recentMessages, conv.unread]) {
       if (!Array.isArray(pool)) continue;
       for (const m of pool) {
-        if (m && !m.isSelf && m.userId != null) add(m.userId, m.sender, 3, true);
+        if (m && !m.isSelf && m.userId != null) add(m.userId, m.sender, pSession, true);
       }
     }
   }
@@ -287,17 +303,18 @@ function collectKnownMembers(sessionKey) {
     for (const f of cc.friends) {
       if (!f || f.user_id == null) continue;
       if (f.platform && String(f.platform).toLowerCase() !== platform) continue;
-      if (f.remark) add(f.user_id, f.remark, 2, false);
-      if (f.nickname) add(f.user_id, f.nickname, 1, false);
+      if (pRemark > 0 && f.remark) add(f.user_id, f.remark, pRemark, false);
+      if (f.nickname) add(f.user_id, f.nickname, pNick, false);
     }
   }
   return byId;
 }
 
-function resolveDisplayName(sessionKey, userId) {
+function resolveDisplayName(sessionKey, userId, config = null, senderName = '') {
   const uid = String(userId ?? '').trim();
   if (!uid) return '匿名群友';
-  const members = collectKnownMembers(sessionKey);
+  const currentSender = senderName ? { userId: uid, name: senderName } : null;
+  const members = collectKnownMembers(sessionKey, config, currentSender);
   return members.get(uid)?.primaryName || uid;
 }
 
@@ -382,7 +399,7 @@ function pickRankTailComment(kingScore, count) {
   return `最高分才 ${kingScore}……今天全群是被非酋结界笼罩了吗`;
 }
 
-function handleLuckDraw({ sessionKey, kind, userId, config }) {
+function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
   const today = getBeijingDateKey();
   const store = loadStore(today);
   const platform = detectPlatform(sessionKey);
@@ -405,7 +422,7 @@ function handleLuckDraw({ sessionKey, kind, userId, config }) {
       grp = { entries: Object.create(null), kingId: '', kingScore: -9999 };
       store.groups[sessionKey] = grp;
     }
-    const displayName = resolveDisplayName(sessionKey, uid);
+    const displayName = resolveDisplayName(sessionKey, uid, config, senderName);
     const alreadyInGroup = Boolean(grp.entries[uid]);
     if (!alreadyInGroup) {
       const hadEntries = Object.keys(grp.entries).length > 0;
@@ -481,7 +498,7 @@ function handleRankBoard({ sessionKey, kind, userId, config }) {
   }
 
   // 刷新最新昵称
-  const members = collectKnownMembers(sessionKey);
+  const members = collectKnownMembers(sessionKey, config);
   for (const item of list) {
     const fresh = members.get(item.id)?.primaryName;
     if (fresh) item.name = fresh;
@@ -535,13 +552,13 @@ function handleRankBoard({ sessionKey, kind, userId, config }) {
   };
 }
 
-function resolveMemberIdForReset(rawToken, sessionKey, store) {
+function resolveMemberIdForReset(rawToken, sessionKey, store, config = null) {
   const cleaned = String(rawToken || '').trim().replace(/^@/, '').trim();
   if (!cleaned) return { ok: false, error: '目标为空' };
   if (/^\d{5,20}$/.test(cleaned) || /^wxid_[a-zA-Z0-9_-]+$/.test(cleaned)) {
     return { ok: true, id: cleaned };
   }
-  const members = collectKnownMembers(sessionKey);
+  const members = collectKnownMembers(sessionKey, config);
   const pool = new Map();
   for (const [id, rec] of members.entries()) {
     pool.set(id, { id, names: new Set(rec.names), primaryName: rec.primaryName, inCurrentSession: rec.inCurrentSession });
@@ -600,7 +617,7 @@ export default {
   id: 'daily-luck',
   name: '今日人品与运气榜',
   capsuleLabel: '今日人品与运气榜',
-  version: '1.3.0',
+  version: '1.3.1',
   description: '0-Token 秒回今日人品（0~100 均匀随机 + 宜/忌 + 运气王换人播报 + 今日人品榜，支持负分负债显示），每日北京时间 0 点重置。',
   author: 'evencyan',
   license: 'MIT',
@@ -665,6 +682,18 @@ export default {
       type: 'boolean',
       default: true,
     },
+    {
+      key: 'namePriority',
+      label: '成员显示名优先策略',
+      type: 'select',
+      default: 'group_card',
+      options: [
+        { value: 'group_card', label: '仅群名片 / QQ 昵称（默认，不读取好友备注防泄露）' },
+        { value: 'group_card_then_remark', label: '优先群名片 / QQ 昵称，查不到时回退好友备注' },
+        { value: 'remark', label: '优先好友备注，查不到时回退群名片 / QQ 昵称' },
+      ],
+      description: '控制榜单和播报中显示成员名字的优先级；默认不读取机器人好友备注，避免在群聊暴露私密备注名。',
+    },
   ],
 
   commands: {
@@ -692,7 +721,7 @@ export default {
         ? { handled: true, reply: res.reply, recordToHistory: true, historySummary: res.historySummary }
         : { handled: true, reply: res.reply };
     },
-    '/luck': async ({ sessionKey, kind, isOwner, argsText }) => {
+    '/luck': async ({ sessionKey, kind, isOwner, argsText, config }) => {
       if (!isOwner) return { handled: true, reply: '' };
       const tokens = String(argsText || '').trim().split(/\s+/).filter(Boolean);
       const sub = (tokens[0] || '').toLowerCase();
@@ -733,7 +762,7 @@ export default {
         return { handled: true, reply: '✅ 已重置今日个人人品记录' };
       }
 
-      const resolved = resolveMemberIdForReset(target, sessionKey, store);
+      const resolved = resolveMemberIdForReset(target, sessionKey, store, config);
       if (!resolved.ok) return { handled: true, reply: `⚠️ ${resolved.error}` };
       const uid = resolved.id;
       const existedUser = Boolean(store.users[`${platform}:${uid}`]);
@@ -756,7 +785,7 @@ export default {
   },
 
   hooks: {
-    onMessage: async ({ sessionKey, kind, userId, isOwner, text, config }) => {
+    onMessage: async ({ sessionKey, kind, userId, senderName, isOwner, text, config }) => {
       if (isUserBannedByGroupBan(sessionKey, userId, isOwner)) {
         return { block: false };
       }
@@ -765,7 +794,7 @@ export default {
 
       const luckTriggers = parseListSetting(config?.luckTriggers, DEFAULT_LUCK_TRIGGERS).map((s) => s.toLowerCase());
       if (luckTriggers.includes(norm)) {
-        const res = handleLuckDraw({ sessionKey, kind, userId, config });
+        const res = handleLuckDraw({ sessionKey, kind, userId, senderName, config });
         return {
           block: true,
           reply: res.reply,
