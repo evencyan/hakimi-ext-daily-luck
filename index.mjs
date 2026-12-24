@@ -27,6 +27,83 @@ function resolveDataStateDir() {
 }
 
 const DATA_STATE_DIR = resolveDataStateDir();
+const DATA_ROOT_DIR = path.dirname(DATA_STATE_DIR);
+const BRIDGE_CONFIG_FILE = path.join(DATA_ROOT_DIR, 'config.json');
+const IDENTITY_CACHE_TTL_MS = 15_000;
+let identityMapCache = { checkedAt: 0, wxToQq: new Map() };
+
+function loadCrossPlatformIdentityMap() {
+  const now = Date.now();
+  if (identityMapCache.checkedAt > 0 && (now - identityMapCache.checkedAt) < IDENTITY_CACHE_TTL_MS) {
+    return identityMapCache.wxToQq;
+  }
+  const wxToQq = new Map();
+  const cfg = readJsonSafe(BRIDGE_CONFIG_FILE) || {};
+  const idMapRaw = readJsonSafe(path.join(DATA_STATE_DIR, 'wechat-id-map.json')) || {};
+  const idEntries = (idMapRaw.entries && typeof idMapRaw.entries === 'object') ? idMapRaw.entries : idMapRaw;
+
+  const collectWxTokens = (rawRef) => {
+    const clean = String(rawRef ?? '').trim().replace(/^wechat:(?:private:)?/i, '').replace(/^private:/i, '').trim();
+    const out = new Set();
+    if (!clean) return out;
+    out.add(clean);
+    out.add(clean.toLowerCase());
+    if (idEntries && typeof idEntries === 'object') {
+      for (const [k, entry] of Object.entries(idEntries)) {
+        if (!entry || typeof entry !== 'object' || entry.is_group === true || String(k).startsWith('g:')) continue;
+        const cands = [entry.id, entry.wxid, entry.wechatId, entry.key, entry.raw_id, entry.rawId, entry.remark, entry.name]
+          .map((v) => String(v ?? '').trim())
+          .filter(Boolean);
+        if (cands.some((c) => c === clean || c.toLowerCase() === clean.toLowerCase())) {
+          for (const c of cands) {
+            out.add(c);
+            out.add(c.toLowerCase());
+          }
+        }
+      }
+    }
+    return out;
+  };
+
+  const bind = (qqRaw, wxRaw) => {
+    const qq = String(qqRaw ?? '').trim().replace(/^qq:(?:private:)?/i, '').replace(/^private:/i, '').trim();
+    if (!/^\d{4,20}$/.test(qq)) return;
+    for (const tok of collectWxTokens(wxRaw)) {
+      if (!wxToQq.has(tok)) wxToQq.set(tok, qq);
+    }
+  };
+
+  if (cfg.ownerQQ && cfg.wechat?.ownerWechatId) {
+    bind(cfg.ownerQQ, cfg.wechat.ownerWechatId);
+  }
+  if (Array.isArray(cfg.socialV2?.identityLinks)) {
+    for (const link of cfg.socialV2.identityLinks) {
+      if (link && link.enabled !== false) bind(link.qq ?? link.qqId, link.wechat ?? link.wechatId ?? link.wx);
+    }
+  }
+  if (Array.isArray(cfg.socialV2?.memoryV2?.linkedGroups)) {
+    for (const grp of cfg.socialV2.memoryV2.linkedGroups) {
+      if (!grp || grp.enabled === false || !Array.isArray(grp.memberAliases)) continue;
+      for (const a of grp.memberAliases) {
+        if (a && a.qqUserId && a.wxUserId) bind(a.qqUserId, a.wxUserId);
+      }
+    }
+  }
+  identityMapCache = { checkedAt: now, wxToQq };
+  return wxToQq;
+}
+
+function resolveCanonicalUserKey(sessionKey, userId, config = null) {
+  const platform = detectPlatform(sessionKey);
+  const uid = String(userId ?? '').trim();
+  if (!uid) return `${platform}:`;
+  if (config?.syncCrossPlatformIdentity !== false && platform === 'wechat') {
+    const wxToQq = loadCrossPlatformIdentityMap();
+    const qqUid = wxToQq.get(uid) || wxToQq.get(uid.toLowerCase());
+    if (qqUid) return `qq:${qqUid}`;
+  }
+  return `${platform}:${uid}`;
+}
 
 const DEFAULT_CANDIDATES = [
   '摸鱼', '点外卖', '抽卡', '熬夜', '女装', '肯德基', '麦当劳', '写代码',
@@ -426,7 +503,7 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
   const store = loadStore(today);
   const platform = detectPlatform(sessionKey);
   const uid = String(userId ?? '').trim();
-  const userKey = `${platform}:${uid}`;
+  const userKey = resolveCanonicalUserKey(sessionKey, uid, config);
 
   let rec = store.users[userKey];
   const isRepeat = Boolean(rec);
@@ -500,8 +577,7 @@ async function handleRankBoard({ sessionKey, kind, userId, config, getGroupMembe
   const store = loadStore(today);
 
   if (kind !== 'group') {
-    const platform = detectPlatform(sessionKey);
-    const rec = store.users[`${platform}:${String(userId ?? '').trim()}`];
+    const rec = store.users[resolveCanonicalUserKey(sessionKey, userId, config)];
     return {
       reply: rec
         ? `排行榜只在群聊里统计哦，你今天的人品是 [${rec.score}]（${rec.tier}）`
@@ -640,7 +716,7 @@ export default {
   id: 'daily-luck',
   name: '今日人品',
   capsuleLabel: '今日人品',
-  version: '1.3.2',
+  version: '1.4.0',
   description: '0-Token 秒回今日人品（0~100 均匀随机 + 宜/忌 + 运气王换人播报 + 今日人品榜，支持负分负债显示），每日北京时间 0 点重置。',
   author: 'evencyan',
   license: 'MIT',
@@ -717,6 +793,13 @@ export default {
       ],
       description: '控制榜单和播报中显示成员名字的优先级；默认不读取机器人好友备注，避免在群聊暴露私密备注名。',
     },
+    {
+      key: 'syncCrossPlatformIdentity',
+      label: '跨平台（QQ ↔ 微信）同步同人今日人品',
+      type: 'boolean',
+      default: true,
+      description: '读取控制台的主人双端绑定、identityLinks 与联动群 memberAliases，让同一人在 QQ 与微信共享当天同一份人品分。',
+    },
   ],
 
   commands: {
@@ -774,6 +857,7 @@ export default {
           const grp = store.groups[sessionKey];
           const memberIds = Object.keys(grp?.entries || {});
           for (const uid of memberIds) {
+            delete store.users[resolveCanonicalUserKey(sessionKey, uid, config)];
             delete store.users[`${platform}:${uid}`];
           }
           delete store.groups[sessionKey];
@@ -788,8 +872,11 @@ export default {
       const resolved = resolveMemberIdForReset(target, sessionKey, store, config);
       if (!resolved.ok) return { handled: true, reply: `⚠️ ${resolved.error}` };
       const uid = resolved.id;
-      const existedUser = Boolean(store.users[`${platform}:${uid}`]);
-      delete store.users[`${platform}:${uid}`];
+      const canonKey = resolveCanonicalUserKey(sessionKey, uid, config);
+      const rawKey = `${platform}:${uid}`;
+      const existedUser = Boolean(store.users[canonKey] || store.users[rawKey]);
+      delete store.users[canonKey];
+      delete store.users[rawKey];
       let removedFromGroups = 0;
       for (const grp of Object.values(store.groups)) {
         if (grp?.entries?.[uid]) {
