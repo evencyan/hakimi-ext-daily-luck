@@ -246,7 +246,17 @@ function normalizeNamePriority(config) {
   return 'group_card';
 }
 
-function collectKnownMembers(sessionKey, config = null, currentSender = null) {
+async function fetchLiveGroupMembers(getGroupMembers) {
+  if (typeof getGroupMembers !== 'function') return [];
+  try {
+    const list = await getGroupMembers();
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function collectKnownMembers(sessionKey, config = null, currentSender = null, liveMembers = null) {
   const platform = detectPlatform(sessionKey);
   const mode = normalizeNamePriority(config);
   const byId = new Map();
@@ -276,6 +286,18 @@ function collectKnownMembers(sessionKey, config = null, currentSender = null) {
 
   if (currentSender?.userId != null && currentSender?.name) {
     add(currentSender.userId, currentSender.name, pCurrent, true);
+  }
+
+  if (Array.isArray(liveMembers)) {
+    for (const m of liveMembers) {
+      if (!m || typeof m !== 'object') continue;
+      const mid = m.userId ?? m.user_id ?? m.id;
+      if (mid == null) continue;
+      const card = String(m.card ?? m.groupCard ?? m.displayName ?? m.name ?? '').trim();
+      const nick = String(m.nickname ?? m.nick ?? '').trim();
+      if (card) add(mid, card, pSession, true);
+      if (nick) add(mid, nick, pNick, true);
+    }
   }
 
   const sv2 = readJsonSafe(path.join(DATA_STATE_DIR, 'social-v2.json'));
@@ -473,7 +495,7 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
   return { reply: lines.join('\n'), historySummary: summary };
 }
 
-function handleRankBoard({ sessionKey, kind, userId, config }) {
+async function handleRankBoard({ sessionKey, kind, userId, config, getGroupMembers }) {
   const today = getBeijingDateKey();
   const store = loadStore(today);
 
@@ -497,8 +519,9 @@ function handleRankBoard({ sessionKey, kind, userId, config }) {
     };
   }
 
-  // 刷新最新昵称
-  const members = collectKnownMembers(sessionKey, config);
+  // 刷新最新昵称（优先结合 #222 只读群成员名片列表）
+  const liveMembers = await fetchLiveGroupMembers(getGroupMembers);
+  const members = collectKnownMembers(sessionKey, config, null, liveMembers);
   for (const item of list) {
     const fresh = members.get(item.id)?.primaryName;
     if (fresh) item.name = fresh;
@@ -617,7 +640,7 @@ export default {
   id: 'daily-luck',
   name: '今日人品与运气榜',
   capsuleLabel: '今日人品与运气榜',
-  version: '1.3.1',
+  version: '1.3.2',
   description: '0-Token 秒回今日人品（0~100 均匀随机 + 宜/忌 + 运气王换人播报 + 今日人品榜，支持负分负债显示），每日北京时间 0 点重置。',
   author: 'evencyan',
   license: 'MIT',
@@ -709,14 +732,14 @@ export default {
     },
     '/运气榜': async (ctx) => {
       if (isUserBannedByGroupBan(ctx.sessionKey, ctx.userId, ctx.isOwner)) return { handled: true, reply: '' };
-      const res = handleRankBoard(ctx);
+      const res = await handleRankBoard(ctx);
       return res.historySummary
         ? { handled: true, reply: res.reply, recordToHistory: true, historySummary: res.historySummary }
         : { handled: true, reply: res.reply };
     },
     '/人品榜': async (ctx) => {
       if (isUserBannedByGroupBan(ctx.sessionKey, ctx.userId, ctx.isOwner)) return { handled: true, reply: '' };
-      const res = handleRankBoard(ctx);
+      const res = await handleRankBoard(ctx);
       return res.historySummary
         ? { handled: true, reply: res.reply, recordToHistory: true, historySummary: res.historySummary }
         : { handled: true, reply: res.reply };
@@ -785,7 +808,7 @@ export default {
   },
 
   hooks: {
-    onMessage: async ({ sessionKey, kind, userId, senderName, isOwner, text, config }) => {
+    onMessage: async ({ sessionKey, kind, userId, senderName, isOwner, text, config, getGroupMembers }) => {
       if (isUserBannedByGroupBan(sessionKey, userId, isOwner)) {
         return { block: false };
       }
@@ -805,7 +828,7 @@ export default {
 
       const rankTriggers = parseListSetting(config?.rankTriggers, DEFAULT_RANK_TRIGGERS).map((s) => s.toLowerCase());
       if (rankTriggers.includes(norm)) {
-        const res = handleRankBoard({ sessionKey, kind, userId, config });
+        const res = await handleRankBoard({ sessionKey, kind, userId, config, getGroupMembers });
         return res.historySummary
           ? { block: true, reply: res.reply, recordToHistory: true, historySummary: res.historySummary }
           : { block: true, reply: res.reply };
