@@ -1,11 +1,11 @@
 {
   "id": "daily-luck",
-  "name": "今日人品与运气榜",
+  "name": "今日人品",
   "version": "1.3.2",
   "description": "0-Token 秒回今日人品（0~100 均匀随机 + 宜/忌 + 运气王换人播报 + 今日人品榜，支持负分负债显示），每日北京时间 0 点重置。",
   "module": "daily",
   "capsuleId": "daily-luck",
-  "capsuleLabel": "今日人品与运气榜",
+  "capsuleLabel": "今日人品",
   "tags": [
     "娱乐",
     "签到",

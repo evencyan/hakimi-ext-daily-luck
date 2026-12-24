@@ -1,4 +1,4 @@
-# 今日人品与运气榜 (`daily-luck`)
+# 今日人品 (`daily-luck`)
 
 适用于 **AGY哈基米控制台 · HAKIMI☆PARA** 的 0-Token 群聊 / 私聊每日运势抽签与群内运气排行榜扩展插件。
 
